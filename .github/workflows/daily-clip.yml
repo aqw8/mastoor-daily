@@ -2,7 +2,7 @@ name: daily-clip
 
 on:
   schedule:
-    - cron: "15 12 * * *" # 15:15 Riyadh, ahead of the 17:00 post
+    - cron: "30 6 * * *" # 09:30 Riyadh, ahead of the 11:00 image post and the afternoon reel
   workflow_dispatch:
   push:
     branches: [main]
@@ -12,7 +12,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: daily-clip
+  group: media-publish
   cancel-in-progress: false
 
 jobs:
@@ -35,6 +35,9 @@ jobs:
       - name: Render today's clip
         run: python scripts/make_video.py out
 
+      - name: Render today's image post and story
+        run: python scripts/make_post.py out
+
       - name: Publish to the media branch
         env:
           REPO: ${{ github.repository }}
@@ -48,27 +51,36 @@ jobs:
           git remote add origin "https://x-access-token:${TOKEN}@github.com/${REPO}.git"
           if git fetch -q --depth 1 origin media; then git checkout -q FETCH_HEAD; fi
           mkdir -p videos
-          cp ../out/*.mp4 ../out/*.json videos/
+          cp ../out/*.mp4 ../out/*.jpg ../out/*.json videos/
           # keep the last 14 days only
-          ls videos/*.mp4 | sort | head -n -14 | while read f; do rm -f "$f" "${f%.mp4}.json"; done
+          ls videos/2*.mp4 | sort | head -n -14 | while read f; do rm -f "$f" "${f%.mp4}.json"; done
+          ls videos/post-*.jpg | sort | head -n -14 | while read f; do d=$(basename "$f" .jpg); d=${d#post-}; rm -f videos/post-$d.jpg videos/post-$d.json videos/story-$d.jpg; done
           # a single fresh commit each day keeps the repo small
           git checkout -q --orphan publish
           git add -A
           git commit -q -m "clip $(ls ../out/*.mp4 | xargs -n1 basename)"
           SHA=$(git rev-parse HEAD)
-          META=$(ls ../out/*.json)
-          python3 - "$META" "$SHA" "$REPO" <<'PY'
-          import json, sys
-          meta, sha, repo = sys.argv[1], sys.argv[2], sys.argv[3]
-          d = json.load(open(meta))
-          d["url"] = f"https://cdn.jsdelivr.net/gh/{repo}@{sha}/videos/{d['file']}"
-          d["raw_url"] = f"https://raw.githubusercontent.com/{repo}/{sha}/videos/{d['file']}"
-          json.dump(d, open("videos/today.json", "w"), ensure_ascii=False, indent=2)
-          print(d["url"])
+          python3 - "$SHA" "$REPO" <<'PY'
+          import glob, json, sys
+          sha, repo = sys.argv[1], sys.argv[2]
+          cdn = f"https://cdn.jsdelivr.net/gh/{repo}@{sha}/videos/"
+          raw = f"https://raw.githubusercontent.com/{repo}/{sha}/videos/"
+          clip = [p for p in glob.glob("../out/*.json") if "/post-" not in p]
+          post = glob.glob("../out/post-*.json")
+          if clip:
+              d = json.load(open(clip[0]))
+              d["url"], d["raw_url"] = cdn + d["file"], raw + d["file"]
+              json.dump(d, open("videos/today.json", "w"), ensure_ascii=False, indent=2)
+              print(d["url"])
+          if post:
+              d = json.load(open(post[0]))
+              for k in ("post", "story"):
+                  d[k + "_url"], d[k + "_raw_url"] = cdn + d[k + "_file"], raw + d[k + "_file"]
+              json.dump(d, open("videos/post_today.json", "w"), ensure_ascii=False, indent=2)
+              print(d["post_url"])
           PY
-          git add videos/today.json
+          git add videos/today.json videos/post_today.json
           git commit -q -m "today.json"
           git push -q -f origin HEAD:media
           # warm the CDN so Instagram gets a fast response
-          URL=$(python3 -c "import json;print(json.load(open('videos/today.json'))['url'])")
-          curl -sfI "$URL" | head -3 || true
+          for k in "today.json url" "post_today.json post_url" "post_today.json story_url"; do set -- $k; U=$(python3 -c "import json;print(json.load(open('videos/$1'))['$2'])"); curl -sfI "$U" | head -1 || true; done
