@@ -38,6 +38,18 @@ jobs:
       - name: Render today's image post and story
         run: python scripts/make_post.py out
 
+      - name: Post to TikTok via Zernio
+        if: github.event_name == 'schedule' || contains(github.event.head_commit.message, '[tiktok-now]')
+        continue-on-error: true
+        env:
+          ZERNIO_API_KEY: ${{ secrets.ZERNIO_API_KEY }}
+        run: |
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            python scripts/post_tiktok.py out --at 16:45
+          else
+            python scripts/post_tiktok.py out --now
+          fi
+
       - name: Publish to the media branch
         env:
           REPO: ${{ github.repository }}
@@ -51,9 +63,9 @@ jobs:
           git remote add origin "https://x-access-token:${TOKEN}@github.com/${REPO}.git"
           if git fetch -q --depth 1 origin media; then git checkout -q FETCH_HEAD; fi
           mkdir -p videos
-          cp ../out/*.mp4 ../out/*.jpg ../out/*.json videos/
+          cp ../out/* videos/
           # keep the last 14 days only
-          ls videos/2*.mp4 | sort | head -n -14 | while read f; do rm -f "$f" "${f%.mp4}.json"; done
+          ls videos/2*.mp4 | sort | head -n -14 | while read f; do rm -f "$f" "${f%.mp4}.json" "videos/tiktok-$(basename "$f" .mp4).log"; done
           ls videos/post-*.jpg | sort | head -n -14 | while read f; do d=$(basename "$f" .jpg); d=${d#post-}; rm -f videos/post-$d.jpg videos/post-$d.json videos/story-$d.jpg; done
           # a single fresh commit each day keeps the repo small
           git checkout -q --orphan publish
@@ -65,7 +77,7 @@ jobs:
           sha, repo = sys.argv[1], sys.argv[2]
           cdn = f"https://cdn.jsdelivr.net/gh/{repo}@{sha}/videos/"
           raw = f"https://raw.githubusercontent.com/{repo}/{sha}/videos/"
-          clip = [p for p in glob.glob("../out/*.json") if "/post-" not in p]
+          clip = glob.glob("../out/2*.json")
           post = glob.glob("../out/post-*.json")
           if clip:
               d = json.load(open(clip[0]))
