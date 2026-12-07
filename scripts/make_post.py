@@ -119,7 +119,7 @@ def build(out, day):
     stem = day.isoformat()
     post.save(os.path.join(out, f"post-{stem}.jpg"), quality=92)
     story.save(os.path.join(out, f"story-{stem}.jpg"), quality=92)
-    caption = "\n".join([f"﴿{text}﴾", ref, "",
+    caption = "\n".join([text, ref, "",
                          "📖 مسطور: القرآن الكريم — مصحف بلا إعلانات ولا حساب، يعمل دون إنترنت",
                          "حمّله مجاناً من App Store (الرابط في البايو)", "", cfg["post_hashtags"]])
     meta = {"date": stem, "kind": kind, "surah": s, "from": a, "to": b,
