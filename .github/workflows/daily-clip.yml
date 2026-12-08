@@ -2,7 +2,11 @@ name: daily-clip
 
 on:
   schedule:
-    - cron: "30 6 * * *" # 09:30 Riyadh, ahead of the 11:00 image post and the afternoon reel
+    # 09:30 Riyadh, with two backups: GitHub sometimes delays or drops scheduled runs.
+    # A run that finds today's media already published does nothing.
+    - cron: "30 6 * * *"
+    - cron: "10 7 * * *"
+    - cron: "50 7 * * *"
   workflow_dispatch:
   push:
     branches: [main]
@@ -20,37 +24,52 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      - name: Already published today?
+        id: done
+        run: |
+          TODAY=$(TZ=Asia/Riyadh date +%F)
+          D=$(curl -sf "https://raw.githubusercontent.com/${{ github.repository }}/media/videos/post_today.json?t=$(date +%s)" | python3 -c "import json,sys;print(json.load(sys.stdin).get('date',''))" || true)
+          echo "today=$TODAY published=$D"
+          if [ "${{ github.event_name }}" = "schedule" ] && [ "$D" = "$TODAY" ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; fi
+
       - uses: actions/checkout@v4
+        if: steps.done.outputs.skip != 'true'
 
       - name: System packages
+        if: steps.done.outputs.skip != 'true'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg libraqm0 libfribidi0 libharfbuzz0b
 
       - uses: actions/setup-python@v5
+        if: steps.done.outputs.skip != 'true'
         with:
           python-version: "3.12"
 
       - name: Python packages
+        if: steps.done.outputs.skip != 'true'
         run: pip install --quiet pillow
 
       - name: Render today's clip
+        if: steps.done.outputs.skip != 'true'
         run: python scripts/make_video.py out
 
       - name: Render today's image post and story
+        if: steps.done.outputs.skip != 'true'
         run: python scripts/make_post.py out
 
       - name: Post to TikTok via Zernio
-        if: github.event_name == 'schedule' || contains(github.event.head_commit.message, '[tiktok-now]')
+        if: steps.done.outputs.skip != 'true' && (github.event_name == 'schedule' || contains(github.event.head_commit.message, '[tiktok-now]') || contains(github.event.head_commit.message, '[tiktok-sched]'))
         continue-on-error: true
         env:
           ZERNIO_API_KEY: ${{ secrets.ZERNIO_API_KEY }}
         run: |
-          if [ "${{ github.event_name }}" = "schedule" ]; then
+          if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ contains(github.event.head_commit.message, '[tiktok-sched]') }}" = "true" ]; then
             python scripts/post_tiktok.py out --at 16:45
           else
             python scripts/post_tiktok.py out --now
           fi
 
       - name: Publish to the media branch
+        if: steps.done.outputs.skip != 'true'
         env:
           REPO: ${{ github.repository }}
           TOKEN: ${{ github.token }}
