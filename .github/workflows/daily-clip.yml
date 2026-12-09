@@ -2,12 +2,21 @@ name: daily-clip
 
 on:
   schedule:
-    # 09:30 Riyadh, with two backups: GitHub sometimes delays or drops scheduled runs.
-    # A run that finds today's media already published does nothing.
+    # 09:30 Riyadh, with backups: GitHub often delays or drops scheduled runs
+    # (on 2026-12-09 none of them fired). A run that finds today's media already
+    # published does nothing. The daily Instagram routine also dispatches this
+    # workflow itself when today's media is missing.
     - cron: "30 6 * * *"
     - cron: "10 7 * * *"
     - cron: "50 7 * * *"
+    - cron: "25 8 * * *"
+    - cron: "40 9 * * *"
   workflow_dispatch:
+    inputs:
+      force:
+        description: "Rebuild and republish even if today's media already exists"
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths: ["scripts/**", "config.json", "brand/**", "fonts/**", ".github/workflows/**"]
@@ -30,7 +39,8 @@ jobs:
           TODAY=$(TZ=Asia/Riyadh date +%F)
           D=$(curl -sf "https://raw.githubusercontent.com/${{ github.repository }}/media/videos/post_today.json?t=$(date +%s)" | python3 -c "import json,sys;print(json.load(sys.stdin).get('date',''))" || true)
           echo "today=$TODAY published=$D"
-          if [ "${{ github.event_name }}" = "schedule" ] && [ "$D" = "$TODAY" ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; fi
+          EV="${{ github.event_name }}"; FORCE="${{ inputs.force }}"
+          if [ "$D" = "$TODAY" ] && { [ "$EV" = "schedule" ] || { [ "$EV" = "workflow_dispatch" ] && [ "$FORCE" != "true" ]; }; }; then echo "skip=true" >> "$GITHUB_OUTPUT"; fi
 
       - uses: actions/checkout@v4
         if: steps.done.outputs.skip != 'true'
@@ -57,12 +67,12 @@ jobs:
         run: python scripts/make_post.py out
 
       - name: Post to TikTok via Zernio
-        if: steps.done.outputs.skip != 'true' && (github.event_name == 'schedule' || contains(github.event.head_commit.message, '[tiktok-now]') || contains(github.event.head_commit.message, '[tiktok-sched]'))
+        if: steps.done.outputs.skip != 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[tiktok-now]') || contains(github.event.head_commit.message, '[tiktok-sched]'))
         continue-on-error: true
         env:
           ZERNIO_API_KEY: ${{ secrets.ZERNIO_API_KEY }}
         run: |
-          if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ contains(github.event.head_commit.message, '[tiktok-sched]') }}" = "true" ]; then
+          if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "${{ contains(github.event.head_commit.message, '[tiktok-sched]') }}" = "true" ]; then
             python scripts/post_tiktok.py out --at 16:45
           else
             python scripts/post_tiktok.py out --now

@@ -80,12 +80,16 @@ def main():
             "tiktokSettings": {"privacy_level": "PUBLIC_TO_EVERYONE", "allow_comment": True, "allow_duet": True,
                                "allow_stitch": True, "content_preview_confirmed": True, "express_consent_given": True},
         }
-        if args.now:
-            body["publishNow"] = True
-        else:
+        if args.at:
             hh, mm = map(int, args.at.split(":"))
             when = datetime.datetime.combine(datetime.date.fromisoformat(today), datetime.time(hh, mm), RIYADH)
-            body["scheduledFor"] = when.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            if when - datetime.datetime.now(RIYADH) < datetime.timedelta(minutes=10):
+                log("scheduled time", args.at, "already passed (late run): publishing now")
+                args.now = True
+            else:
+                body["scheduledFor"] = when.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        if args.now:
+            body["publishNow"] = True
         st, post = call("POST", "/posts", body, key)
         if st not in (200, 201):
             raise RuntimeError(f"create post {st}: {post}")
