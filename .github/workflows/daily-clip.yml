@@ -17,6 +17,11 @@ on:
         description: "Rebuild and republish even if today's media already exists"
         type: boolean
         default: false
+      instagram_catchup:
+        description: "Only post today's already-published media to Instagram (skips the build). Items already logged on the media branch are never posted twice."
+        type: choice
+        options: [none, reel, post, all]
+        default: none
   push:
     branches: [main]
     paths: ["scripts/**", "config.json", "brand/**", "fonts/**", ".github/workflows/**"]
@@ -30,6 +35,7 @@ concurrency:
 
 jobs:
   build:
+    if: github.event_name != 'workflow_dispatch' || inputs.instagram_catchup == 'none'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -78,6 +84,20 @@ jobs:
             python scripts/post_tiktok.py out --now
           fi
 
+      - name: Schedule the Instagram image post (11:00) and its story via Zernio
+        if: steps.done.outputs.skip != 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        continue-on-error: true
+        env:
+          ZERNIO_API_KEY: ${{ secrets.ZERNIO_API_KEY }}
+        run: python scripts/post_instagram.py out post --at 11:00
+
+      - name: Schedule the Instagram reel (17:00) via Zernio
+        if: steps.done.outputs.skip != 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        continue-on-error: true
+        env:
+          ZERNIO_API_KEY: ${{ secrets.ZERNIO_API_KEY }}
+        run: python scripts/post_instagram.py out reel --at 17:00
+
       - name: Publish to the media branch
         if: steps.done.outputs.skip != 'true'
         env:
@@ -94,8 +114,8 @@ jobs:
           mkdir -p videos
           cp ../out/* videos/
           # keep the last 14 days only
-          ls videos/2*.mp4 | sort | head -n -14 | while read f; do rm -f "$f" "${f%.mp4}.json" "videos/tiktok-$(basename "$f" .mp4).log"; done
-          ls videos/post-*.jpg | sort | head -n -14 | while read f; do d=$(basename "$f" .jpg); d=${d#post-}; rm -f videos/post-$d.jpg videos/post-$d.json videos/story-$d.jpg; done
+          ls videos/2*.mp4 | sort | head -n -14 | while read f; do rm -f "$f" "${f%.mp4}.json" "videos/tiktok-$(basename "$f" .mp4).log" "videos/instagram-$(basename "$f" .mp4).log"; done
+          ls videos/post-*.jpg | sort | head -n -14 | while read f; do d=$(basename "$f" .jpg); d=${d#post-}; rm -f videos/post-$d.jpg videos/post-$d.json videos/story-$d.jpg videos/instagram-post-$d.log; done
           # a single fresh commit each day keeps the repo small
           git checkout -q --orphan publish
           git add -A
@@ -125,3 +145,55 @@ jobs:
           git push -q -f origin HEAD:media
           # warm the CDN so Instagram gets a fast response
           for k in "today.json url" "post_today.json post_url" "post_today.json story_url"; do set -- $k; U=$(python3 -c "import json;print(json.load(open('videos/$1'))['$2'])"); curl -sfI "$U" | head -1 || true; done
+
+  instagram-catchup:
+    # Manual only: posts today's already-published media to Instagram and adds the logs to the media branch.
+    if: github.event_name == 'workflow_dispatch' && inputs.instagram_catchup != 'none'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Today's media from the media branch
+        run: |
+          set -euo pipefail
+          TODAY=$(TZ=Asia/Riyadh date +%F)
+          git fetch -q --depth 1 origin media
+          mkdir out
+          for f in "$TODAY.json" "$TODAY.mp4" "post-$TODAY.json" "post-$TODAY.jpg" "story-$TODAY.jpg"; do
+            git show "FETCH_HEAD:videos/$f" > "out/$f" 2>/dev/null || { echo "missing videos/$f"; rm -f "out/$f"; }
+          done
+          ls -la out
+
+      - name: Instagram image post (11:00) and story
+        if: inputs.instagram_catchup == 'post' || inputs.instagram_catchup == 'all'
+        continue-on-error: true
+        env:
+          ZERNIO_API_KEY: ${{ secrets.ZERNIO_API_KEY }}
+        run: python3 scripts/post_instagram.py out post --at 11:00
+
+      - name: Instagram reel (17:00)
+        if: inputs.instagram_catchup == 'reel' || inputs.instagram_catchup == 'all'
+        continue-on-error: true
+        env:
+          ZERNIO_API_KEY: ${{ secrets.ZERNIO_API_KEY }}
+        run: python3 scripts/post_instagram.py out reel --at 17:00
+
+      - name: Add the logs to the media branch
+        env:
+          REPO: ${{ github.repository }}
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ls out/instagram-*.log >/dev/null 2>&1 || { echo "no logs"; exit 0; }
+          mkdir pub && cd pub
+          git init -q
+          git config user.name "mastoor-bot"
+          git config user.email "mastoor-bot@users.noreply.github.com"
+          git remote add origin "https://x-access-token:${TOKEN}@github.com/${REPO}.git"
+          git fetch -q --depth 1 origin media && git checkout -q FETCH_HEAD
+          cp ../out/instagram-*.log videos/
+          git add videos/instagram-*.log
+          git diff --cached --quiet && { echo "logs unchanged"; exit 0; }
+          git commit -q -m "instagram logs"
+          git push -q origin HEAD:media
